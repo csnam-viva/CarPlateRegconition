@@ -45,3 +45,12 @@
 - 통신 규격: jpeg-protocol.md. 640×480 Baseline JPEG, 1MiB 한도.
 - 단위·로컬 HTTP 통합 시험 총 5건 통과.
 - 실제 ESP 전송·디코딩, 보드별 펌웨어, OCR 모델·학습은 여전히 미구현.
+
+## 3차 구현: OCR 학습 기반
+
+- CSV 정답 검증, 차량 group/이미지 해시 기반 split 누출 검사, CTC 디코더 구현.
+- PyTorch 소형 CNN+CTC CPU 학습, best.pt/history.json 저장, 번호판 영역 추론 구현.
+- 자세한 실행 방법: ../training/README.md.
+- 자동 시험 8건 통과. 합성 이미지 1 epoch 학습·저장·재로딩·추론 확인. 실제 정확도를 입증하지 않음.
+- 후속: 실제 데이터 확보, 전체 영상 검출기, 독립 test 평가, ONNX/INT8·MCU 변환, 앱 통합.
+- 이전 절의 '학습 미구현'은 당시 상태이며 현재 학습 코드는 구현됨. 학습된 실사용 모델·변환 도구·ESP 펌웨어는 아직 없음.
