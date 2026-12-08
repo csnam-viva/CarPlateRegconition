@@ -71,3 +71,7 @@
 - 실제 예제에서 오독 발생, uncertain 반환. 정확도 확보 완료 아님.
 - 자동 시험 11건 및 Qt offscreen mock/실제 모델 작업 스레드 표시 검증. 실제 Windows·카메라·MCU는 미검증.
 - 상세 후보·라이선스·실행·실패 사례: pretrained.md.
+
+## Windows 모델 목록 경로 수정
+
+manifest 키를 as_posix로 저장하고 기존 역슬래시 키도 정규화해 조회하도록 수정. 파일 무결성 검사는 유지. Windows 형태 목록 호환 및 실제 파일 손상 거부 회귀 시험 추가.

@@ -34,3 +34,36 @@ class PretrainedTests(unittest.TestCase):
         self.assertEqual(pipeline.recognize(Image.new('RGB', (640, 480))).status, 'uncertain')
         pipeline.session = SimpleNamespace(run=lambda *args: [np.zeros((1, 5, 1))])
         self.assertEqual(pipeline.recognize(Image.new('RGB', (640, 480))).status, 'no_plate')
+
+
+class ManifestTests(unittest.TestCase):
+    def fixture(self, folder, windows=False):
+        from hashlib import sha256
+        import json
+        (folder / 'easyocr').mkdir()
+        (folder / 'plate.onnx').write_bytes(b'detector')
+        (folder / 'easyocr/korean_g2.pth').write_bytes(b'ocr')
+        expected = {'plate.onnx': sha256(b'detector').hexdigest(), 'easyocr/korean_g2.pth': sha256(b'ocr').hexdigest()}
+        files = {key.replace('/', chr(92)) if windows else key: value for key, value in expected.items()}
+        (folder / 'manifest.json').write_text(json.dumps({'files': files}))
+        return expected
+
+    def test_windows_legacy_manifest_loads(self):
+        from unittest.mock import patch
+        from carplate.pretrained import validate_manifest
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            expected = self.fixture(folder, windows=True)
+            with patch('carplate.pretrained.EXPECTED_HASHES', expected):
+                self.assertEqual(validate_manifest(folder)['files'], expected)
+
+    def test_content_corruption_still_rejected(self):
+        from unittest.mock import patch
+        from carplate.pretrained import validate_manifest
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            expected = self.fixture(folder, windows=True)
+            (folder / 'easyocr/korean_g2.pth').write_bytes(b'corrupted')
+            with patch('carplate.pretrained.EXPECTED_HASHES', expected):
+                with self.assertRaisesRegex(ValueError, '모델 파일 SHA256 불일치'):
+                    validate_manifest(folder)

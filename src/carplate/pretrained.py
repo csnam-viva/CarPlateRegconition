@@ -30,6 +30,33 @@ def file_hash(path):
     return digest.hexdigest()
 
 
+
+def validate_manifest(folder):
+    """Accept legacy Windows separators, without relaxing content verification."""
+    folder = Path(folder)
+    path = folder / 'manifest.json'
+    if not path.exists():
+        raise ValueError('모델 미준비: python -m carplate.pretrained prepare 실행 필요')
+    manifest = json.loads(path.read_text(encoding='utf-8'))
+    normalized = {}
+    for name, digest in manifest.get('files', {}).items():
+        key = name.replace(chr(92), '/')
+        if key in normalized and normalized[key] != digest:
+            raise ValueError(f'모델 목록의 중복 경로 해시 충돌: {key}')
+        normalized[key] = digest
+    for name, expected in EXPECTED_HASHES.items():
+        if normalized.get(name) != expected:
+            raise ValueError(f'모델 목록의 SHA256 누락/불일치: {name}. prepare를 다시 실행하세요')
+        try:
+            actual = file_hash(folder / name)
+        except FileNotFoundError as exc:
+            raise ValueError(f'모델 파일 없음: {name}. prepare를 다시 실행하세요') from exc
+        if actual != expected:
+            raise ValueError(f'모델 파일 SHA256 불일치: {name} (expected={expected}, actual={actual})')
+    manifest['files'] = normalized
+    return manifest
+
+
 def prepare_models(folder):
     """Explicit online preparation. Never called during recognition."""
     import easyocr
@@ -54,7 +81,7 @@ def prepare_models(folder):
     manifest = {'schema': 1, 'detector_source': URL, 'detector_license': 'AGPL-3.0',
                 'ocr_source': 'https://github.com/JaidedAI/EasyOCR', 'ocr_version': version('easyocr'),
                 'ocr_license': 'Apache-2.0 (repository; see upstream model provenance)',
-                'files': {str(p.relative_to(folder)): file_hash(p) for p in files}}
+                'files': {p.relative_to(folder).as_posix(): file_hash(p) for p in files}}
     (folder / 'manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
     # Validate model/session and local-only OCR load before reporting ready.
     return Pipeline(folder)
@@ -95,13 +122,7 @@ class Pipeline:
         import easyocr
         import onnxruntime as ort
         folder = Path(folder)
-        manifest_path = folder / 'manifest.json'
-        if not manifest_path.exists():
-            raise ValueError('모델 미준비: python -m carplate.pretrained prepare 실행 필요')
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-        for name in ['plate.onnx', 'easyocr/korean_g2.pth']:
-            if manifest.get('files', {}).get(name) != EXPECTED_HASHES[name] or file_hash(folder / name) != EXPECTED_HASHES[name]:
-                raise ValueError(f'모델 SHA256 불일치: {name}')
+        manifest = validate_manifest(folder)
         ort.disable_telemetry_events()
         import torch
         torch.set_num_threads(2)

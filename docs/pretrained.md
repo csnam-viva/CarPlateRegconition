@@ -94,3 +94,14 @@ Cloud Linux/Python 3.12, ONNX Runtime CPU 1.32.0, EasyOCR 1.7.2, PyTorch 2.15.0+
 ## 후속 작업
 
 한국 번호판용 공개 가중치 및 PaddleOCR 기준 비교, 영문 국가 규칙, 원근 보정, 독립 평가, 앱 일괄/실시간 처리, MCU 변환·펌웨어. 현 PC 파이프라인을 ESP에서 실행할 수 있다고 간주하지 않습니다.
+
+## Windows prepare의 SHA256 오류 수정
+
+초기 버전은 manifest.json에 Windows 경로를 역슬래시로 기록하고 슬래시 경로로 조회해 정상 OCR 파일도 SHA256 불일치로 표시했습니다. 새 버전은 POSIX 경로로 기록하며 기존 Windows 목록도 호환합니다. 실제 파일 SHA256 검사는 유지합니다.
+
+```powershell
+git pull
+.\.venv\Scripts\python.exe -m carplate.pretrained prepare
+```
+
+기존 정상 가중치는 재사용하므로 폴더를 삭제할 필요가 없습니다. 상단의 PyTorch 양자화 deprecated UserWarning은 이 오류의 원인이 아닙니다. 수정 후에도 '모델 파일 SHA256 불일치'와 expected/actual 값이 나오면 실제 파일 검사 실패이므로 해당 오류 전문을 확인해야 합니다.
