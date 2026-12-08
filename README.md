@@ -1,0 +1,37 @@
+# CarPlate Recognition
+
+640×480 컬러 이미지 기반 PC CPU / ESP32-CAM / ESP32-S3 독립 인식 프로젝트.
+
+현재 **입력 검증 단계**입니다. JPEG 폴더 처리와 공통 시험 파일 생성, PC 영상 표시 앱을 구현했습니다. 번호판 검출·OCR·학습·MCU 펌웨어는 아직 구현되지 않았으며 번호값을 출력하지 않습니다.
+
+Windows 단계별 안내: [다운로드 및 실행](WINDOWS_RUN.md).
+
+## 설치 (Python 3.11 이상)
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[app]"
+```
+
+Linux에서는 `python3 -m venv .venv`, `.venv/bin/python -m pip install -e '.[app]'`을 사용합니다. CLI만 필요하면 `-e .`로 설치합니다.
+
+## 실행
+
+```text
+carplate C:\plate_images --output outputs --prepare
+carplate-app
+```
+
+- CLI: JPEG 오류 검사, 640×480 Baseline JPEG 생성, SHA256 및 JSON/CSV 저장.
+- 앱: JPEG 폴더·이전·다음, 내장 카메라(인덱스 0) 표시. 모델 미준비 상태 명시.
+- 원본은 덮어쓰지 않습니다. 출력 폴더는 입력과 다른 폴더를 사용하세요.
+- 공통 시험에는 outputs/jpeg에 생성된 파일을 세 대상 모두에 사용해야 합니다.
+- 앱은 대상 PC의 카메라를 사용합니다. Cloud에서 실행하면 Cloud에 연결된 장치만 접근할 수 있습니다.
+
+## 검증
+
+```text
+python -m unittest discover -s tests -v
+```
+
+[구현 현황·공통 명세](docs/implementation.md), [승인용 계획서](번호판인식_개발계획서_승인용.md)를 참고하세요.
