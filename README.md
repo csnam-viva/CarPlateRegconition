@@ -35,3 +35,8 @@ python -m unittest discover -s tests -v
 ```
 
 [구현 현황·공통 명세](docs/implementation.md), [승인용 계획서](번호판인식_개발계획서_승인용.md)를 참고하세요.
+
+## 2차 구현: 동일 JPEG 통신 시험
+
+[통신 규격 및 실행 방법](docs/jpeg-protocol.md).
+PC 전송기와 로컬 수신 시험기를 구현했습니다. 실제 ESP 수신 펌웨어나 OCR 구현은 포함하지 않습니다.
