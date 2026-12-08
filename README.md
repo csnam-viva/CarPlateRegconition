@@ -54,3 +54,8 @@ CNN+CTC 학습 코드는 추가됐으나, 실제 학습 모델과 전체 차량 
 
 - [개정 계획서](번호판인식_개발계획서.md)
 - 개정 전 소스 보관: `archive/custom-training-2026-12-08` (`015c97c`)
+
+## C# .NET 앱 (feature/csharp-dotnet 브랜치)
+
+[Windows Forms 설치·실행 안내](dotnet/README.md).
+C# .NET 10 UI에서 기존 로컬 Python 추론을 연결합니다. Python 없는 순수 .NET 추론 버전은 아닙니다.

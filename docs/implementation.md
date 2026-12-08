@@ -75,3 +75,8 @@
 ## Windows 모델 목록 경로 수정
 
 manifest 키를 as_posix로 저장하고 기존 역슬래시 키도 정규화해 조회하도록 수정. 파일 무결성 검사는 유지. Windows 형태 목록 호환 및 실제 파일 손상 거부 회귀 시험 추가.
+
+## C# .NET 별도 브랜치
+
+feature/csharp-dotnet에서 Windows Forms .NET 10 앱 추가. 기존 Python 공개 모델을 상주 로컬 JSON Lines 브리지로 연결. 사진·카메라·모델 선택, 인식, 검출 상자·번호판 확대, 결과 JSON 저장 구현. 순수 .NET 추론은 아님.
+.NET Windows 대상 Release 빌드 경고/오류 0. Python 시험 14건 및 실제 모델 브리지 응답 확인. Windows UI·카메라 실기 검증은 남아 있음. 사용법: ../dotnet/README.md.

@@ -8,3 +8,6 @@ datasets/
 *.pt
 *.pth
 models/pretrained/
+dotnet/**/bin/
+dotnet/**/obj/
+.vs/
