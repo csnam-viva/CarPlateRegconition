@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 import traceback
+from time import perf_counter
 
 from PIL import Image
 from .core import load_jpeg, normalize
@@ -23,6 +24,7 @@ class Backend:
         self.image = None
         self.source = ''
         self.capture = None
+        self.input_timings = {}
 
     def handle(self, request):
         command = request['command']
@@ -33,9 +35,12 @@ class Backend:
         if command == 'image':
             # Clear old state even when the new file fails to decode.
             self.image = None
-            self.image, _, _ = load_jpeg(Path(request['path']))
+            self.input_timings = {}
+            self.image, _, timings = load_jpeg(Path(request['path']))
+            self.input_timings = {'input_' + name: value for name, value in timings.items()}
+            self.input_timings['input_total'] = sum(timings.values())
             self.source = request['path']
-            return {'image': encoded(self.image), 'message': '사진 준비 완료 — 인식을 누르세요'}
+            return {'image': encoded(self.image), 'input_timings_ms': self.input_timings, 'message': '사진 준비 완료'}
         if command == 'save_frame':
             if self.image is None:
                 raise ValueError('저장할 입력 영상이 없습니다')
@@ -46,6 +51,7 @@ class Backend:
             if self.pipeline is None or self.image is None:
                 raise ValueError('모델과 입력 영상을 먼저 선택하세요')
             result = self.pipeline.recognize(self.image, self.source)
+            result.timings_ms.update(self.input_timings)
             payload = {'result': result.to_dict(), 'image': encoded(self.image)}
             if result.plate_box:
                 x, y, w, h = result.plate_box
@@ -66,12 +72,14 @@ class Backend:
             import cv2
             if self.capture is None:
                 raise ValueError('카메라 미시작')
+            start = perf_counter()
             ok, frame = self.capture.read()
             if not ok:
                 raise ValueError('카메라 프레임 읽기 실패')
             self.image = normalize(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
             self.source = 'camera'
-            return {'image': encoded(self.image)}
+            self.input_timings = {'input_total': (perf_counter() - start) * 1000}
+            return {'image': encoded(self.image), 'input_timings_ms': self.input_timings}
         if command == 'camera_close':
             self.close_camera()
             return {'message': '카메라 중지'}

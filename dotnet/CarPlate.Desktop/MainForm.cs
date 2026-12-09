@@ -1,218 +1,348 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Text.Json.Nodes;
+using Microsoft.VisualBasic.FileIO;
 
 namespace CarPlate.Desktop;
 
 internal sealed class MainForm : Form
 {
     private readonly PythonBackend backend = new();
-    private readonly PictureBox picture = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Black };
-    private readonly PictureBox crop = new() { Width = 280, Height = 80, SizeMode = PictureBoxSizeMode.Zoom };
-    private readonly Label number = new() { AutoSize = true, Font = new Font("맑은 고딕", 20), Text = "번호값: —" };
-    private readonly Label status = new() { Dock = DockStyle.Bottom, Height = 50, Text = "프로젝트 폴더를 선택하세요. 모델은 models/pretrained 폴더를 선택합니다." };
-    private readonly FlowLayoutPanel buttons = new() { Dock = DockStyle.Top, AutoSize = true, WrapContents = true };
-    private readonly System.Windows.Forms.Timer cameraTimer = new() { Interval = 200 };
-    private readonly Label source = new() { Dock = DockStyle.Top, Height = 25, Text = "입력 미선택" };
-    private readonly CheckBox automatic = new() { Text = "카메라 자동 인식 (약 1초 간격)", AutoSize = true, Checked = true };
-    private readonly Label modelState = new() { Text = "모델: 미준비", AutoSize = true };
-    private readonly SemaphoreSlim operationGate = new(1, 1);
-    private DateTime nextRecognition = DateTime.MinValue;
-    private bool modelReady;
+    private readonly PictureBox original = View(), detected = View();
+    private readonly PictureBox crop = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Black };
+    private readonly Label number = new() { AutoSize = true, Font = new Font("맑은 고딕", 22), Text = "번호값: —" };
+    private readonly TextBox details = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
+    private readonly Label status = new() { Dock = DockStyle.Bottom, Height = 64, AutoEllipsis = true, Text = "프로젝트와 로컬 모델을 선택하세요." };
+    private readonly Label modelState = new() { AutoSize = true, Text = "모델: 미준비", Padding = new Padding(3, 8, 3, 0) };
+    private readonly ComboBox inputMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 };
+    private readonly TextBox folderPath = new() { ReadOnly = true, Width = 290 };
+    private readonly NumericUpDown cameraIndex = new() { Minimum = 0, Maximum = 20, Width = 50 };
+    private readonly NumericUpDown interval = new() { Minimum = 0, Maximum = 60000, Increment = 100, Value = 300, Width = 70 };
+    private readonly CheckBox followLatest = new() { Text = "최신 결과 따라가기", AutoSize = true, Checked = true };
+    private readonly DataGridView grid = new()
+    {
+        Dock = DockStyle.Fill, ReadOnly = true, AutoGenerateColumns = false, AllowUserToAddRows = false,
+        AllowUserToDeleteRows = false, MultiSelect = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+        RowHeadersVisible = false, BackgroundColor = Color.White
+    };
+    private readonly BindingList<ResultEntry> entries = new();
+    private readonly List<Control> setupControls = [];
+    private readonly Dictionary<string, string> truths = new(StringComparer.OrdinalIgnoreCase);
+    private Button startButton = null!, stopButton = null!;
     private string? root;
-    private string[] files = [];
-    private int index;
-    private bool busy, camera;
-    private JsonObject? lastResult;
+    private bool modelReady, running, configuring, selecting, closing;
+    private CancellationTokenSource? cancellation;
+    private SessionHistory? history;
+    private readonly Stopwatch runClock = new();
 
     public MainForm()
     {
-        Text = "번호판 인식 — C# .NET (로컬 Python CPU 추론)";
-        Width = 1100; Height = 850; MinimumSize = new Size(800, 600);
-        AddButton("프로젝트 폴더", SelectRoot);
-        AddButton("로컬 모델 폴더", LoadModel);
-        AddButton("JPEG 폴더", SelectImages);
-        AddButton("이전", () => ShowFile(-1));
-        AddButton("다음", () => ShowFile(1));
-        AddButton("내장 카메라", StartCamera);
-        AddButton("카메라 중지", StopCamera);
-        AddButton("현재 영상 인식", Recognize);
-        AddButton("입력 JPEG 저장", SaveFrame);
-        AddButton("결과 JSON 저장", SaveResult);
-        buttons.Controls.Add(automatic);
-        buttons.Controls.Add(modelState);
-        var resultPanel = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 100 };
-        resultPanel.Controls.Add(number); resultPanel.Controls.Add(crop);
-        Controls.Add(picture); Controls.Add(resultPanel); Controls.Add(status); Controls.Add(source); Controls.Add(buttons);
-        cameraTimer.Tick += async (_, _) =>
+        Text = "차량번호판 인식 — C# .NET 실행·성능 비교";
+        Width = 1440; Height = 950; MinimumSize = new Size(1000, 700);
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1 };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 62));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 38));
+        var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+        ConfigureButton(toolbar, "프로젝트 폴더", SelectRoot);
+        ConfigureButton(toolbar, "로컬 모델 폴더", LoadModel);
+        toolbar.Controls.Add(modelState);
+        toolbar.Controls.Add(new Label { Text = "입력", AutoSize = true, Padding = new Padding(3, 8, 0, 0) });
+        inputMode.Items.AddRange(["JPEG 폴더", "카메라"]); inputMode.SelectedIndex = 0;
+        toolbar.Controls.Add(inputMode); setupControls.Add(inputMode);
+        toolbar.Controls.Add(folderPath);
+        ConfigureButton(toolbar, "사진 폴더…", SelectFolder);
+        toolbar.Controls.Add(new Label { Text = "카메라 번호", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
+        toolbar.Controls.Add(cameraIndex); setupControls.Add(cameraIndex);
+        toolbar.Controls.Add(new Label { Text = "간격(ms)", AutoSize = true, Padding = new Padding(0, 8, 0, 0) });
+        toolbar.Controls.Add(interval); setupControls.Add(interval);
+        ConfigureButton(toolbar, "정답 CSV (선택)", LoadTruth);
+        ConfigureButton(toolbar, "정답 해제", () => { truths.Clear(); status.Text = "정답 해제: 이후 실행은 정확도를 계산하지 않습니다."; return Task.CompletedTask; });
+        startButton = Button(toolbar, "시작", async () => await RunAsync());
+        stopButton = Button(toolbar, "정지", () => { Stop(); return Task.CompletedTask; });
+        Button(toolbar, "CSV 저장", ExportCsv);
+        Button(toolbar, "선택 결과 JSON", ExportSelected);
+        ConfigureButton(toolbar, "목록 초기화", () => { ClearHistory(); return Task.CompletedTask; });
+        toolbar.Controls.Add(followLatest);
+        inputMode.SelectedIndexChanged += (_, _) => UpdateControls();
+        var images = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+        images.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        images.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        images.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        images.Controls.Add(Group("원본 이미지 (640×480)", original), 0, 0);
+        var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        right.RowStyles.Add(new RowStyle(SizeType.Percent, 75)); right.RowStyles.Add(new RowStyle(SizeType.Percent, 25));
+        right.Controls.Add(detected, 0, 0);
+        var extra = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+        extra.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        extra.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40)); extra.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
+        extra.Controls.Add(crop, 0, 0); extra.Controls.Add(details, 1, 0);
+        right.Controls.Add(extra, 0, 1);
+        images.Controls.Add(Group("검출 결과 / 번호판 확대", right), 1, 0);
+        var results = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1 };
+        results.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        results.RowStyles.Add(new RowStyle(SizeType.AutoSize)); results.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        results.Controls.Add(number, 0, 0); results.Controls.Add(grid, 0, 1);
+        layout.Controls.Add(toolbar, 0, 0); layout.Controls.Add(images, 0, 1); layout.Controls.Add(results, 0, 2);
+        Controls.Add(layout); Controls.Add(status);
+        AddColumn("#", nameof(ResultEntry.Sequence), 45);
+        AddColumn("처리 시각", nameof(ResultEntry.CapturedAt), 125, "HH:mm:ss.fff");
+        AddColumn("파일 / 프레임", nameof(ResultEntry.Source), 210);
+        AddColumn("정답", nameof(ResultEntry.GroundTruth), 110);
+        AddColumn("인식 번호", nameof(ResultEntry.PlateText), 120);
+        AddColumn("일치", nameof(ResultEntry.Match), 45);
+        AddColumn("상태", nameof(ResultEntry.Status), 90);
+        AddColumn("인식 점수", nameof(ResultEntry.Score), 75, "F3");
+        AddColumn("후보 수", nameof(ResultEntry.Candidates), 65);
+        AddColumn("입력 ms", nameof(ResultEntry.InputMs), 80, "F1");
+        AddColumn("검출 ms", nameof(ResultEntry.DetectorMs), 80, "F1");
+        AddColumn("OCR ms", nameof(ResultEntry.OcrMs), 80, "F1");
+        AddColumn("전체 ms", nameof(ResultEntry.TotalMs), 80, "F1");
+        AddColumn("왕복 ms", nameof(ResultEntry.RoundtripMs), 80, "F1");
+        AddColumn("오류", nameof(ResultEntry.Error), 240);
+        grid.DataSource = entries;
+        grid.CellFormatting += (_, e) =>
         {
-            if (busy || !camera) return;
-            await Execute(async () =>
-            {
-                Display(await Send("camera_frame"));
-                if (automatic.Checked && modelReady && DateTime.UtcNow >= nextRecognition)
-                {
-                    await RecognizeFrame();
-                    nextRecognition = DateTime.UtcNow.AddSeconds(1);
-                }
-            }, false);
+            if (e.RowIndex < 0 || grid.Rows[e.RowIndex].DataBoundItem is not ResultEntry entry) return;
+            e.CellStyle!.ForeColor = entry.Status == "error" || (entry.GroundTruth is not null && !entry.IsCorrect)
+                ? Color.Firebrick : entry.Status == "uncertain" ? Color.DarkGoldenrod : Color.Black;
         };
-        FormClosed += (_, _) => { cameraTimer.Stop(); cameraTimer.Dispose(); backend.Dispose(); picture.Image?.Dispose(); crop.Image?.Dispose(); };
+        grid.SelectionChanged += (_, _) =>
+        {
+            if (selecting || grid.CurrentRow?.DataBoundItem is not ResultEntry entry) return;
+            if (running) followLatest.Checked = false;
+            Replay(entry);
+        };
+        FormClosing += (_, e) =>
+        {
+            if (running || configuring) { e.Cancel = true; closing = true; Stop(); }
+        };
+        FormClosed += (_, _) => { backend.Dispose(); original.Image?.Dispose(); detected.Image?.Dispose(); crop.Image?.Dispose(); cancellation?.Dispose(); };
+        UpdateControls();
     }
 
-    private void AddButton(string text, Func<Task> action)
+    private static PictureBox View() => new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Black };
+    private static GroupBox Group(string title, Control content)
+    { var box = new GroupBox { Text = title, Dock = DockStyle.Fill, Padding = new Padding(5) }; box.Controls.Add(content); return box; }
+    private Button Button(FlowLayoutPanel bar, string text, Func<Task> action)
     {
-        var button = new Button { Text = text, AutoSize = true, Height = 34 };
-        button.Click += async (_, _) => await Execute(action);
-        buttons.Controls.Add(button);
+        var button = new Button { Text = text, AutoSize = true, Height = 32 };
+        button.Click += async (_, _) => { try { await action(); } catch (Exception ex) { status.Text = "오류: " + ex.Message; } };
+        bar.Controls.Add(button); return button;
     }
-
-    private async Task Execute(Func<Task> action, bool showBusy = true)
+    private void ConfigureButton(FlowLayoutPanel bar, string text, Func<Task> action)
     {
-        // Preview must not disable buttons or discard a user click.
-        if (!showBusy && busy) return;
-        if (showBusy) { cameraTimer.Stop(); buttons.Enabled = false; status.Text = "처리 중…"; }
-        await operationGate.WaitAsync();
-        busy = true;
-        try { await action(); }
-        catch (Exception ex)
+        var button = Button(bar, text, async () =>
         {
-            cameraTimer.Stop(); camera = false;
-            status.Text = "오류: " + ex.Message;
-        }
-        finally
-        {
-            busy = false; operationGate.Release();
-            if (!IsDisposed)
-            {
-                if (showBusy) buttons.Enabled = true;
-                if (camera) cameraTimer.Start();
-            }
-        }
+            if (running || configuring) return;
+            configuring = true; UpdateControls();
+            try { await action(); }
+            finally { configuring = false; UpdateControls(); CloseIfRequested(); }
+        });
+        setupControls.Add(button);
     }
+    private void AddColumn(string title, string property, int width, string? format = null)
+    {
+        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = title, DataPropertyName = property, Width = width,
+            SortMode = DataGridViewColumnSortMode.NotSortable,
+            DefaultCellStyle = new DataGridViewCellStyle { Format = format ?? "", NullValue = "—" } });
+    }
+    private void UpdateControls()
+    {
+        bool idle = !running && !configuring;
+        foreach (var control in setupControls) control.Enabled = idle;
+        startButton.Enabled = idle && modelReady;
+        stopButton.Enabled = running && cancellation?.IsCancellationRequested != true;
+        cameraIndex.Enabled = idle && inputMode.SelectedIndex == 1;
+    }
+    private Task<JsonObject> Send(string command, string? path = null, int? index = null)
+    { if (root is null) throw new InvalidOperationException("프로젝트 폴더를 선택하세요."); return backend.SendAsync(command, path, index); }
 
     private Task SelectRoot()
     {
+        if (root is not null) throw new InvalidOperationException("프로젝트 변경은 앱을 다시 실행한 뒤 해주세요.");
         using var dialog = new FolderBrowserDialog { Description = "pyproject.toml과 .venv가 있는 프로젝트 폴더" };
         if (dialog.ShowDialog() != DialogResult.OK) return Task.CompletedTask;
-        if (root is not null) throw new InvalidOperationException("프로젝트 변경은 앱을 다시 시작한 뒤 해주세요.");
         if (!File.Exists(Path.Combine(dialog.SelectedPath, "pyproject.toml"))) throw new InvalidDataException("프로젝트 폴더가 아닙니다.");
         backend.Start(dialog.SelectedPath); root = dialog.SelectedPath;
-        status.Text = "프로젝트 연결됨. 로컬 모델 폴더와 입력을 선택하세요.";
-        return Task.CompletedTask;
+        status.Text = "프로젝트 연결됨. 로컬 모델 폴더를 선택하세요."; return Task.CompletedTask;
     }
-
-    private Task<JsonObject> Send(string command, string? path = null)
-    {
-        if (root is null) throw new InvalidOperationException("프로젝트 폴더를 먼저 선택하세요.");
-        return backend.SendAsync(command, path);
-    }
-
     private async Task LoadModel()
     {
-        using var dialog = new FolderBrowserDialog { Description = "manifest.json과 plate.onnx가 있는 models/pretrained 폴더", InitialDirectory = root ?? "" };
-        if (dialog.ShowDialog() == DialogResult.OK)
-        {
-            await StopCamera();
-            var reply = await Send("load_model", dialog.SelectedPath);
-            modelReady = true; modelState.Text = "모델: CPU 준비 완료";
-            status.Text = reply["message"]!.GetValue<string>();
-        }
-    }
-
-    private async Task SelectImages()
-    {
-        using var dialog = new FolderBrowserDialog { Description = "번호판 JPEG 사진 폴더" };
+        if (root is null) throw new InvalidOperationException("프로젝트 폴더를 먼저 선택하세요.");
+        using var dialog = new FolderBrowserDialog { Description = "models/pretrained 선택", InitialDirectory = Path.Combine(root, "models", "pretrained") };
         if (dialog.ShowDialog() != DialogResult.OK) return;
-        await StopCamera();
-        files = Directory.GetFiles(dialog.SelectedPath).Where(p => new[] { ".jpg", ".jpeg" }.Contains(Path.GetExtension(p).ToLowerInvariant())).OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
-        index = 0;
-        ClearResult();
-        if (files.Length == 0) { ReplaceImage(picture, null); status.Text = "JPEG 파일이 없습니다."; return; }
-        await ShowFile(0);
+        modelState.Text = "모델: 로딩 중…";
+        try { var reply = await Send("load_model", dialog.SelectedPath); modelReady = true; modelState.Text = "모델: CPU 준비 완료"; status.Text = reply["message"]!.ToString(); }
+        catch { modelReady = false; modelState.Text = "모델: 로딩 실패"; throw; }
     }
-
-    private async Task ShowFile(int direction)
+    private Task SelectFolder()
     {
-        if (files.Length == 0) throw new InvalidOperationException("JPEG 폴더를 먼저 선택하세요.");
-        await StopCamera();
-        index = (index + direction + files.Length) % files.Length;
-        ClearResult(); ReplaceImage(picture, null);
-        Display(await Send("image", files[index]));
-        source.Text = $"{index + 1}/{files.Length} {files[index]}";
-        status.Text = "현재 영상 인식을 누르세요.";
+        using var dialog = new FolderBrowserDialog { Description = "순차 처리할 JPEG 폴더" };
+        if (dialog.ShowDialog() == DialogResult.OK) folderPath.Text = dialog.SelectedPath;
+        return Task.CompletedTask;
     }
-
-    private async Task StartCamera()
+    private Task LoadTruth()
     {
-        await Send("camera_open");
-        camera = true; ClearResult(); source.Text = "내장 카메라 (인덱스 0)";
-        Display(await Send("camera_frame"));
-        nextRecognition = DateTime.MinValue;
-        cameraTimer.Start();
-        status.Text = modelReady ? "카메라 표시 중. 자동 인식 체크 시 주기적으로 인식합니다." : "카메라 표시만 진행 중 — 로컬 모델 폴더를 먼저 선택하세요.";
-    }
-
-    private async Task StopCamera()
-    {
-        cameraTimer.Stop();
-        if (camera) { camera = false; await Send("camera_close"); }
-    }
-
-    private async Task Recognize()
-    {
-        if (!modelReady) throw new InvalidOperationException("로컬 모델 폴더(models/pretrained)를 먼저 선택하세요.");
-        await StopCamera();
-        await RecognizeFrame();
-    }
-
-    private async Task RecognizeFrame()
-    {
-        ClearResult();
-        var reply = await Send("recognize");
-        Display(reply);
-        lastResult = reply["result"]!.AsObject();
-        number.Text = "번호값: " + (lastResult["plate_text"]!.GetValue<string>() is { Length: > 0 } value ? value : "—");
-        string state = lastResult["status"]!.GetValue<string>() switch
+        using var dialog = new OpenFileDialog { Filter = "정답 CSV|*.csv", Title = "image,plate_text 헤더의 UTF-8 CSV" };
+        if (dialog.ShowDialog() != DialogResult.OK) return Task.CompletedTask;
+        var loaded = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        using var parser = new TextFieldParser(dialog.FileName, System.Text.Encoding.UTF8) { TextFieldType = FieldType.Delimited, HasFieldsEnclosedInQuotes = true };
+        parser.SetDelimiters(",");
+        var header = parser.ReadFields() ?? throw new InvalidDataException("빈 CSV");
+        int imageCol = Array.IndexOf(header, "image"), textCol = Array.IndexOf(header, "plate_text");
+        if (imageCol < 0 || textCol < 0) throw new InvalidDataException("필수 헤더: image,plate_text");
+        while (!parser.EndOfData)
         {
-            "success" => "형식 통과 (실제 번호 확인 필요)",
-            "no_plate" => "번호판 미검출 — 번호판을 더 크게·정면으로 보여주세요",
-            "uncertain" => "문자 인식 불확실 — 확대·초점·기울기를 확인하세요",
-            _ => lastResult["status"]!.ToString()
-        };
-        status.Text = $"{state} | CPU {lastResult["timings_ms"]?["recognition_total"]} ms | 점수 {lastResult["score"]}";
-        if (reply["crop"] is JsonNode cropped) ReplaceImage(crop, Decode(cropped.GetValue<string>()));
-        if (lastResult["plate_box"] is JsonArray box && picture.Image is not null)
-        {
-            var preview = new Bitmap(picture.Image);
-            using var graphics = Graphics.FromImage(preview);
-            using var pen = new Pen(Color.Red, 3);
-            graphics.DrawRectangle(pen, box[0]!.GetValue<int>(), box[1]!.GetValue<int>(), box[2]!.GetValue<int>(), box[3]!.GetValue<int>());
-            ReplaceImage(picture, preview);
+            var fields = parser.ReadFields()!;
+            if (fields.Length <= Math.Max(imageCol, textCol) || string.IsNullOrWhiteSpace(fields[imageCol])) throw new InvalidDataException("CSV 행 형식 오류");
+            string path = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(dialog.FileName)!, fields[imageCol]));
+            if (!loaded.TryAdd(path, fields[textCol].Trim().Normalize())) throw new InvalidDataException("정답 CSV 중복 이미지: " + path);
         }
-    }
-
-    private async Task SaveFrame()
-    {
-        await StopCamera();
-        using var dialog = new SaveFileDialog { Filter = "JPEG|*.jpg", FileName = "camera-input.jpg" };
-        if (dialog.ShowDialog() != DialogResult.OK) return;
-        await Send("save_frame", dialog.FileName);
-        status.Text = "인식에 사용한 640×480 입력 저장: " + dialog.FileName;
-    }
-
-    private Task SaveResult()
-    {
-        if (lastResult is null) throw new InvalidOperationException("먼저 인식하세요.");
-        using var dialog = new SaveFileDialog { Filter = "JSON|*.json", FileName = "recognition-result.json" };
-        if (dialog.ShowDialog() == DialogResult.OK)
-        {
-            File.WriteAllText(dialog.FileName, lastResult.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
-            status.Text = "저장 완료: " + dialog.FileName;
-        }
+        truths.Clear(); foreach (var pair in loaded) truths.Add(pair.Key, pair.Value);
+        status.Text = $"정답 {truths.Count}건 로드. CSV 위치 기준 상대 이미지 경로를 사용합니다.";
         return Task.CompletedTask;
     }
 
-    private void ClearResult() { lastResult = null; number.Text = "번호값: —"; ReplaceImage(crop, null); }
-    private void Display(JsonObject reply) { if (reply["image"] is JsonNode image) ReplaceImage(picture, Decode(image.GetValue<string>())); }
+    private async Task RunAsync()
+    {
+        if (running || configuring) return;
+        if (!modelReady || root is null) throw new InvalidOperationException("프로젝트와 모델을 준비하세요.");
+        bool camera = inputMode.SelectedIndex == 1;
+        string[] files = [];
+        if (!camera)
+        {
+            if (!Directory.Exists(folderPath.Text)) throw new DirectoryNotFoundException("JPEG 폴더를 선택하세요.");
+            files = Directory.GetFiles(folderPath.Text).Where(p => new[] { ".jpg", ".jpeg" }.Contains(Path.GetExtension(p).ToLowerInvariant())).OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
+            if (files.Length == 0) throw new InvalidOperationException("폴더에 JPEG 파일이 없습니다.");
+        }
+        ClearHistory();
+        history = new SessionHistory(Path.Combine(root, "outputs", "desktop-sessions", DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..6]));
+        cancellation?.Dispose(); cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        runClock.Restart();
+        running = true; followLatest.Checked = true; UpdateControls();
+        bool cameraOpened = false;
+        string end = "완료";
+        try
+        {
+            if (camera) { await Send("camera_open", index: (int)cameraIndex.Value); cameraOpened = true; }
+            for (int index = 0; camera || index < files.Length; index++)
+            {
+                if (token.IsCancellationRequested) { end = "정지"; break; }
+                string item = camera ? $"camera:{cameraIndex.Value} frame:{index + 1}" : files[index];
+                JsonObject? input = null;
+                var clock = Stopwatch.StartNew();
+                JsonObject packet;
+                try
+                {
+                    status.Text = $"처리 중: {item}";
+                    input = camera ? await Send("camera_frame") : await Send("image", item);
+                    if (followLatest.Checked) { ShowInput(input); }
+                    packet = await Send("recognize");
+                }
+                catch (Exception ex)
+                {
+                    packet = new JsonObject { ["result"] = new JsonObject { ["status"] = "error", ["plate_text"] = "", ["error"] = ex.Message } };
+                    if (input?["image"] is JsonNode image) packet["image"] = image.DeepClone();
+                    // Camera/transport errors terminate acquisition after preserving the error row.
+                    if (camera || ex is TimeoutException || !backend.IsRunning) end = "오류로 정지";
+                }
+                clock.Stop();
+                string? truth = !camera && truths.TryGetValue(Path.GetFullPath(item), out var expected) ? expected : null;
+                var entry = history.Add(packet, item, clock.Elapsed.TotalMilliseconds, truth);
+                selecting = true;
+                try
+                {
+                    entries.Add(entry);
+                    if (followLatest.Checked)
+                    {
+                        grid.ClearSelection(); grid.CurrentCell = grid.Rows[entries.Count - 1].Cells[0];
+                        grid.Rows[entries.Count - 1].Selected = true; Replay(entry);
+                    }
+                }
+                finally { selecting = false; }
+                ShowSummary("실행 중");
+                if (end == "오류로 정지") break;
+                if (token.IsCancellationRequested) { end = "정지"; break; }
+                if (camera || index + 1 < files.Length) await Task.Delay((int)interval.Value, token);
+            }
+        }
+        catch (OperationCanceledException) { end = "정지"; }
+        catch (Exception ex) { end = "오류: " + ex.Message; }
+        finally
+        {
+            if (cameraOpened) { try { await Send("camera_close"); } catch (Exception ex) { end += " / 카메라 종료 오류: " + ex.Message; } }
+            runClock.Stop();
+            running = false; UpdateControls(); ShowSummary(end); CloseIfRequested();
+        }
+    }
+    private void Stop()
+    {
+        cancellation?.Cancel();
+        if (running) status.Text = "정지 요청됨 — 진행 중인 항목을 마친 후 정지합니다.";
+        UpdateControls();
+    }
+    private void CloseIfRequested() { if (closing && !running && !configuring) BeginInvoke((Action)Close); }
+    private void ClearHistory()
+    {
+        selecting = true;
+        try { entries.Clear(); history = null; number.Text = "번호값: —"; details.Clear(); Replace(original, null); Replace(detected, null); Replace(crop, null); }
+        finally { selecting = false; }
+        status.Text = "목록 초기화. 이전 실행 폴더의 기록은 보존됩니다.";
+    }
+    private void ShowSummary(string state)
+    {
+        var measured = entries.Where(e => e.TotalMs.HasValue).ToArray();
+        var labeled = entries.Where(e => e.GroundTruth is not null).ToArray();
+        string accuracy = labeled.Length == 0 ? "정확도: 정답 없음" : $"정답 일치 {labeled.Count(e => e.IsCorrect)}/{labeled.Length} ({100.0 * labeled.Count(e => e.IsCorrect) / labeled.Length:F1}%)";
+        var times = measured.Select(e => e.TotalMs!.Value).OrderBy(t => t).ToArray();
+        double p95 = times.Length == 0 ? 0 : times[Math.Max(0, (int)Math.Ceiling(times.Length * .95) - 1)];
+        string speed = times.Length == 0 ? "처리시간 미측정" : $"평균 {times.Average():F1} / 최대 {times.Max():F1} / P95 {p95:F1} ms";
+        double rate = runClock.Elapsed.TotalSeconds > 0 ? entries.Count / runClock.Elapsed.TotalSeconds : 0;
+        status.Text = $"{state} | 처리 {entries.Count}, 번호출력 {entries.Count(e => e.PlateText.Length > 0)}, 오류 {entries.Count(e => e.Status == "error")} | {accuracy}\r\n{speed} | 처리량 {rate:F2}건/s (간격·저장 포함)\r\n저장: {history?.Folder}";
+    }
+    private void ShowInput(JsonObject packet)
+    {
+        if (packet["image"] is JsonNode image) Replace(original, Decode(image.GetValue<string>()));
+        Replace(detected, null); Replace(crop, null);
+    }
+    private void Replay(ResultEntry entry)
+    {
+        try
+        {
+            Replace(original, LoadImage(entry.ImagePath));
+            Replace(detected, LoadImage(entry.ImagePath));
+            Replace(crop, LoadImage(entry.CropPath));
+            if (entry.Result["plate_box"] is JsonArray box && detected.Image is not null)
+            {
+                using var graphics = Graphics.FromImage(detected.Image);
+                using var pen = new Pen(Color.Red, 3);
+                graphics.DrawRectangle(pen, box[0]!.GetValue<int>(), box[1]!.GetValue<int>(), box[2]!.GetValue<int>(), box[3]!.GetValue<int>());
+                detected.Invalidate();
+            }
+            number.Text = $"번호값: {(entry.PlateText.Length > 0 ? entry.PlateText : "—")}  [{entry.Status}]";
+            details.Text = $"#{entry.Sequence} {entry.Source}\r\n정답: {entry.GroundTruth ?? "없음"} / 일치: {entry.Match}\r\n인식 점수: {entry.Score?.ToString("F3") ?? "미측정"} (정확도 아님)\r\n입력: {entry.InputMs:F1} / 검출: {entry.DetectorMs:F1} / OCR: {entry.OcrMs:F1} ms\r\n전체: {entry.TotalMs:F1} / 왕복: {entry.RoundtripMs:F1} ms\r\n{entry.Error}\r\n{entry.JsonPath}";
+        }
+        catch (Exception ex) { details.Text = "기록 표시 오류: " + ex.Message; }
+    }
+    private Task ExportCsv()
+    {
+        if (entries.Count == 0) throw new InvalidOperationException("저장할 결과가 없습니다.");
+        using var dialog = new SaveFileDialog { Filter = "CSV|*.csv", FileName = "recognition-results.csv" };
+        if (dialog.ShowDialog() == DialogResult.OK) { SessionHistory.ExportCsv(dialog.FileName, entries.ToArray()); status.Text = "CSV 저장: " + dialog.FileName; }
+        return Task.CompletedTask;
+    }
+    private Task ExportSelected()
+    {
+        if (grid.CurrentRow?.DataBoundItem is not ResultEntry entry) throw new InvalidOperationException("결과 행을 선택하세요.");
+        using var dialog = new SaveFileDialog { Filter = "JSON|*.json", FileName = $"result-{entry.Sequence:D6}.json" };
+        if (dialog.ShowDialog() == DialogResult.OK) { if (Path.GetFullPath(dialog.FileName) != Path.GetFullPath(entry.JsonPath)) File.Copy(entry.JsonPath, dialog.FileName, true); status.Text = "JSON 저장: " + dialog.FileName; }
+        return Task.CompletedTask;
+    }
+    private static Bitmap? LoadImage(string? path) { if (path is null) return null; using var image = Image.FromFile(path); return new Bitmap(image); }
     private static Bitmap Decode(string data) { using var stream = new MemoryStream(Convert.FromBase64String(data)); using var image = Image.FromStream(stream); return new Bitmap(image); }
-    private static void ReplaceImage(PictureBox view, Image? image) { var old = view.Image; view.Image = image; old?.Dispose(); }
+    private static void Replace(PictureBox view, Image? image) { var old = view.Image; view.Image = image; old?.Dispose(); }
 }

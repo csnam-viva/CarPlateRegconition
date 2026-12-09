@@ -42,3 +42,21 @@ class BridgeTests(unittest.TestCase):
             with Image.open(dest) as image:
                 self.assertEqual(image.size, (640, 480))
             backend.close_camera()
+
+    def test_input_time_recorded_and_failed_load_clears_previous_frame(self):
+        from types import SimpleNamespace
+        from carplate.core import Result
+        from carplate.dotnet_bridge import Backend
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'frame.jpg'
+            Image.new('RGB', (640, 480), 'white').save(path)
+            backend = Backend()
+            backend.pipeline = SimpleNamespace(recognize=lambda *args: Result(request_id='test', source='test', timings_ms={'recognition_total': 10.0}))
+            backend.handle({'command': 'image', 'path': str(path)})
+            result = backend.handle({'command': 'recognize'})['result']
+            self.assertGreaterEqual(result['timings_ms']['input_total'], 0)
+            self.assertEqual(result['timings_ms']['recognition_total'], 10.0)
+            with self.assertRaises(OSError):
+                backend.handle({'command': 'image', 'path': str(Path(tmp) / 'missing.jpg')})
+            with self.assertRaises(ValueError):
+                backend.handle({'command': 'recognize'})

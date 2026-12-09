@@ -10,6 +10,8 @@ internal sealed class PythonBackend : IDisposable
     private Task<string>? errors;
     private readonly SemaphoreSlim gate = new(1, 1);
 
+    public bool IsRunning => process is { HasExited: false };
+
     public void Start(string root)
     {
         if (process is { HasExited: false }) return;
@@ -28,7 +30,7 @@ internal sealed class PythonBackend : IDisposable
         errors = process.StandardError.ReadToEndAsync();
     }
 
-    public async Task<JsonObject> SendAsync(string command, string? path = null)
+    public async Task<JsonObject> SendAsync(string command, string? path = null, int? index = null)
     {
         await gate.WaitAsync();
         try
@@ -36,6 +38,7 @@ internal sealed class PythonBackend : IDisposable
             if (process is null || process.HasExited) throw new InvalidOperationException("백엔드가 종료됐습니다. 앱을 다시 시작하세요.");
             var request = new JsonObject { ["command"] = command };
             if (path is not null) request["path"] = path;
+            if (index is not null) request["index"] = index.Value;
             await process.StandardInput.WriteLineAsync(request.ToJsonString());
             await process.StandardInput.FlushAsync();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
