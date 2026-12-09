@@ -12,6 +12,11 @@ internal sealed class MainForm : Form
     private readonly FlowLayoutPanel buttons = new() { Dock = DockStyle.Top, AutoSize = true, WrapContents = true };
     private readonly System.Windows.Forms.Timer cameraTimer = new() { Interval = 200 };
     private readonly Label source = new() { Dock = DockStyle.Top, Height = 25, Text = "입력 미선택" };
+    private readonly CheckBox automatic = new() { Text = "카메라 자동 인식 (약 1초 간격)", AutoSize = true, Checked = true };
+    private readonly Label modelState = new() { Text = "모델: 미준비", AutoSize = true };
+    private readonly SemaphoreSlim operationGate = new(1, 1);
+    private DateTime nextRecognition = DateTime.MinValue;
+    private bool modelReady;
     private string? root;
     private string[] files = [];
     private int index;
@@ -30,14 +35,25 @@ internal sealed class MainForm : Form
         AddButton("내장 카메라", StartCamera);
         AddButton("카메라 중지", StopCamera);
         AddButton("현재 영상 인식", Recognize);
+        AddButton("입력 JPEG 저장", SaveFrame);
         AddButton("결과 JSON 저장", SaveResult);
+        buttons.Controls.Add(automatic);
+        buttons.Controls.Add(modelState);
         var resultPanel = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 100 };
         resultPanel.Controls.Add(number); resultPanel.Controls.Add(crop);
         Controls.Add(picture); Controls.Add(resultPanel); Controls.Add(status); Controls.Add(source); Controls.Add(buttons);
         cameraTimer.Tick += async (_, _) =>
         {
             if (busy || !camera) return;
-            await Execute(async () => Display(await Send("camera_frame")), false);
+            await Execute(async () =>
+            {
+                Display(await Send("camera_frame"));
+                if (automatic.Checked && modelReady && DateTime.UtcNow >= nextRecognition)
+                {
+                    await RecognizeFrame();
+                    nextRecognition = DateTime.UtcNow.AddSeconds(1);
+                }
+            }, false);
         };
         FormClosed += (_, _) => { cameraTimer.Stop(); cameraTimer.Dispose(); backend.Dispose(); picture.Image?.Dispose(); crop.Image?.Dispose(); };
     }
@@ -51,16 +67,26 @@ internal sealed class MainForm : Form
 
     private async Task Execute(Func<Task> action, bool showBusy = true)
     {
-        if (busy) return;
-        busy = true; buttons.Enabled = false;
-        if (showBusy) status.Text = "처리 중…";
+        // Preview must not disable buttons or discard a user click.
+        if (!showBusy && busy) return;
+        if (showBusy) { cameraTimer.Stop(); buttons.Enabled = false; status.Text = "처리 중…"; }
+        await operationGate.WaitAsync();
+        busy = true;
         try { await action(); }
         catch (Exception ex)
         {
             cameraTimer.Stop(); camera = false;
             status.Text = "오류: " + ex.Message;
         }
-        finally { busy = false; buttons.Enabled = true; }
+        finally
+        {
+            busy = false; operationGate.Release();
+            if (!IsDisposed)
+            {
+                if (showBusy) buttons.Enabled = true;
+                if (camera) cameraTimer.Start();
+            }
+        }
     }
 
     private Task SelectRoot()
@@ -87,6 +113,7 @@ internal sealed class MainForm : Form
         {
             await StopCamera();
             var reply = await Send("load_model", dialog.SelectedPath);
+            modelReady = true; modelState.Text = "모델: CPU 준비 완료";
             status.Text = reply["message"]!.GetValue<string>();
         }
     }
@@ -119,7 +146,9 @@ internal sealed class MainForm : Form
         await Send("camera_open");
         camera = true; ClearResult(); source.Text = "내장 카메라 (인덱스 0)";
         Display(await Send("camera_frame"));
-        cameraTimer.Start(); status.Text = "카메라 표시 중. 인식 시 현재 프레임을 정지합니다.";
+        nextRecognition = DateTime.MinValue;
+        cameraTimer.Start();
+        status.Text = modelReady ? "카메라 표시 중. 자동 인식 체크 시 주기적으로 인식합니다." : "카메라 표시만 진행 중 — 로컬 모델 폴더를 먼저 선택하세요.";
     }
 
     private async Task StopCamera()
@@ -130,12 +159,26 @@ internal sealed class MainForm : Form
 
     private async Task Recognize()
     {
-        await StopCamera(); ClearResult();
+        if (!modelReady) throw new InvalidOperationException("로컬 모델 폴더(models/pretrained)를 먼저 선택하세요.");
+        await StopCamera();
+        await RecognizeFrame();
+    }
+
+    private async Task RecognizeFrame()
+    {
+        ClearResult();
         var reply = await Send("recognize");
         Display(reply);
         lastResult = reply["result"]!.AsObject();
         number.Text = "번호값: " + (lastResult["plate_text"]!.GetValue<string>() is { Length: > 0 } value ? value : "—");
-        status.Text = $"{lastResult["status"]} | CPU {lastResult["timings_ms"]?["recognition_total"]} ms | 점수 {lastResult["score"]}";
+        string state = lastResult["status"]!.GetValue<string>() switch
+        {
+            "success" => "형식 통과 (실제 번호 확인 필요)",
+            "no_plate" => "번호판 미검출 — 번호판을 더 크게·정면으로 보여주세요",
+            "uncertain" => "문자 인식 불확실 — 확대·초점·기울기를 확인하세요",
+            _ => lastResult["status"]!.ToString()
+        };
+        status.Text = $"{state} | CPU {lastResult["timings_ms"]?["recognition_total"]} ms | 점수 {lastResult["score"]}";
         if (reply["crop"] is JsonNode cropped) ReplaceImage(crop, Decode(cropped.GetValue<string>()));
         if (lastResult["plate_box"] is JsonArray box && picture.Image is not null)
         {
@@ -145,6 +188,15 @@ internal sealed class MainForm : Form
             graphics.DrawRectangle(pen, box[0]!.GetValue<int>(), box[1]!.GetValue<int>(), box[2]!.GetValue<int>(), box[3]!.GetValue<int>());
             ReplaceImage(picture, preview);
         }
+    }
+
+    private async Task SaveFrame()
+    {
+        await StopCamera();
+        using var dialog = new SaveFileDialog { Filter = "JPEG|*.jpg", FileName = "camera-input.jpg" };
+        if (dialog.ShowDialog() != DialogResult.OK) return;
+        await Send("save_frame", dialog.FileName);
+        status.Text = "인식에 사용한 640×480 입력 저장: " + dialog.FileName;
     }
 
     private Task SaveResult()

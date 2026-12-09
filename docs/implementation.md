@@ -80,3 +80,7 @@ manifest 키를 as_posix로 저장하고 기존 역슬래시 키도 정규화해
 
 feature/csharp-dotnet에서 Windows Forms .NET 10 앱 추가. 기존 Python 공개 모델을 상주 로컬 JSON Lines 브리지로 연결. 사진·카메라·모델 선택, 인식, 검출 상자·번호판 확대, 결과 JSON 저장 구현. 순수 .NET 추론은 아님.
 .NET Windows 대상 Release 빌드 경고/오류 0. Python 시험 14건 및 실제 모델 브리지 응답 확인. Windows UI·카메라 실기 검증은 남아 있음. 사용법: ../dotnet/README.md.
+
+## 카메라 동작 점검·보완 (feature/csharp-dotnet)
+
+프리뷰 갱신 중 버튼 비활성화·사용자 작업 폐기를 수정. 모델 상태·자동 카메라 인식·입력 JPEG 저장 추가. OCR 최대 4회 확대/대비/회전 재시도와 diagnostics 기록. 시험 17건 및 .NET Windows 빌드 통과. 사용자 첨부 화면 원본에 대한 추론 재현은 미실시.

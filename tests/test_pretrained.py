@@ -67,3 +67,22 @@ class ManifestTests(unittest.TestCase):
             with patch('carplate.pretrained.EXPECTED_HASHES', expected):
                 with self.assertRaisesRegex(ValueError, '모델 파일 SHA256 불일치'):
                     validate_manifest(folder)
+
+
+class OCRRetryTests(unittest.TestCase):
+    def test_enhanced_retry_can_recover_without_rewriting_text(self):
+        from carplate.pretrained import read_plate
+        outputs = iter([[(None, '55?1601', .1)], [(None, '55구1601', .8)]])
+        reader = SimpleNamespace(recognize=lambda *args, **kwargs: next(outputs))
+        selected, attempts = read_plate(reader, Image.new('L', (120, 30)), .3)
+        self.assertEqual(selected['text'], '55구1601')
+        self.assertEqual(selected['variant'], 'contrast_rotate_0')
+        self.assertEqual(len(attempts), 2)
+
+    def test_retries_bounded_and_bad_text_not_fabricated(self):
+        from carplate.pretrained import read_plate
+        reader = SimpleNamespace(recognize=lambda *args, **kwargs: [(None, '?', .1)])
+        selected, attempts = read_plate(reader, Image.new('L', (120, 30)), .3)
+        self.assertEqual(len(attempts), 4)
+        self.assertEqual(selected['text'], '?')
+        self.assertFalse(selected['format_valid'])

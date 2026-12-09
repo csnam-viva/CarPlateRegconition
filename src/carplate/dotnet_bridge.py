@@ -36,6 +36,12 @@ class Backend:
             self.image, _, _ = load_jpeg(Path(request['path']))
             self.source = request['path']
             return {'image': encoded(self.image), 'message': '사진 준비 완료 — 인식을 누르세요'}
+        if command == 'save_frame':
+            if self.image is None:
+                raise ValueError('저장할 입력 영상이 없습니다')
+            path = Path(request['path'])
+            self.image.save(path, 'JPEG', quality=98)
+            return {'message': '640×480 입력 저장 완료', 'path': str(path)}
         if command == 'recognize':
             if self.pipeline is None or self.image is None:
                 raise ValueError('모델과 입력 영상을 먼저 선택하세요')

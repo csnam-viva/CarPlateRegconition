@@ -29,3 +29,16 @@ class BridgeTests(unittest.TestCase):
             with Image.open(BytesIO(base64.b64decode(replies[0]['image']))) as image:
                 self.assertEqual(image.size, (640, 480))
             self.assertIn('먼저', replies[1]['error'])
+
+    def test_save_frame_matches_processed_input(self):
+        from carplate.dotnet_bridge import Backend
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, dest = root / 'source.jpg', root / 'saved.jpg'
+            Image.new('RGB', (800, 600), 'red').save(source)
+            backend = Backend()
+            backend.handle({'command': 'image', 'path': str(source)})
+            backend.handle({'command': 'save_frame', 'path': str(dest)})
+            with Image.open(dest) as image:
+                self.assertEqual(image.size, (640, 480))
+            backend.close_camera()

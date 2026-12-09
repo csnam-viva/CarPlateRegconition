@@ -9,7 +9,7 @@ from time import perf_counter
 from urllib.request import urlopen
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from .core import Result, inspect, jpeg_files
 
@@ -117,6 +117,35 @@ def postprocess(output, scale, offset, size, threshold=0.25, iou_threshold=0.45)
     return kept
 
 
+def read_plate(reader, crop, threshold):
+    """Bounded retries; no digit substitutions or forced plate completion."""
+    attempts = []
+
+    def attempt(image, variant):
+        readings = reader.recognize(np.asarray(image), detail=1, paragraph=False, decoder='greedy', workers=0)
+        text = ''.join(re.sub(r'\s+', '', item[1]) for item in readings)
+        score = min((float(item[2]) for item in readings), default=0.0)
+        valid = re.fullmatch(r'[0-9]{2,3}[가-힣][0-9]{4}', text) is not None
+        record = {'variant': variant, 'text': text, 'score': score, 'format_valid': valid}
+        attempts.append(record)
+        return record
+
+    gray = crop.convert('L')
+    first = attempt(gray, 'original')
+    if first['format_valid'] and first['score'] >= threshold:
+        return first, attempts
+    scale = min(4.0, 96 / max(gray.height, 1))
+    enhanced = ImageOps.autocontrast(gray.resize((max(1, int(gray.width * scale)), max(1, int(gray.height * scale))), Image.Resampling.LANCZOS))
+    # Opposite signs cover tilted phone displays. Keep all original crop content.
+    for angle in (0, -12, 12):
+        variant = enhanced if angle == 0 else enhanced.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=255)
+        candidate = attempt(variant, f'contrast_rotate_{angle}')
+        if candidate['format_valid'] and candidate['score'] >= threshold:
+            return candidate, attempts
+    # Do not promote an extremely low-score shape match above credible raw text.
+    return max(attempts, key=lambda a: (a['format_valid'] and a['score'] >= threshold, a['score'])), attempts
+
+
 class Pipeline:
     def __init__(self, folder, detector_threshold=0.25, ocr_threshold=0.3):
         import easyocr
@@ -154,6 +183,7 @@ class Pipeline:
         tick = perf_counter()
         boxes = postprocess(raw, 1, (0, 80), image.size, self.detector_threshold)
         result.timings_ms['detector_postprocess'] = (perf_counter() - tick) * 1000
+        result.diagnostics['detected_candidates'] = len(boxes)
         if boxes:
             # Initial scope: highest-confidence major plate only.
             x1, y1, x2, y2, detection_score = boxes[0]
@@ -161,15 +191,13 @@ class Pipeline:
             x2, y2 = int(np.ceil(x2)), int(np.ceil(y2))
             result.plate_box = [x1, y1, x2-x1, y2-y1]
             tick = perf_counter()
-            crop = np.asarray(image.crop((x1, y1, x2, y2)).convert('L'))
-            readings = self.reader.recognize(crop, detail=1, paragraph=False, decoder='greedy', workers=0)
+            crop = image.crop((x1, y1, x2, y2))
+            selected, attempts = read_plate(self.reader, crop, self.ocr_threshold)
             result.timings_ms['ocr'] = (perf_counter() - tick) * 1000
-            if readings:
-                result.plate_text = ''.join(re.sub(r'\s+', '', item[1]) for item in readings)
-                result.score = min(float(item[2]) for item in readings)
-            # Only current Korean standard format is validated. English/old/two-line remain uncertain.
-            valid = re.fullmatch(r'\d{2,3}[가-힣]\d{4}', result.plate_text)
-            result.status = 'success' if valid and result.score is not None and result.score >= self.ocr_threshold else 'uncertain'
+            result.plate_text, result.score = selected['text'], selected['score']
+            result.diagnostics.update({'detector_score': detection_score, 'crop_size': list(crop.size),
+                                       'ocr_attempts': attempts, 'selected_variant': selected['variant']})
+            result.status = 'success' if selected['format_valid'] and selected['score'] >= self.ocr_threshold else 'uncertain'
         result.timings_ms['recognition_total'] = (perf_counter() - start) * 1000
         return result
 

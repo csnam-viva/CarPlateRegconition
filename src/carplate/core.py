@@ -18,6 +18,7 @@ class Result:
     score: float | None = None
     timings_ms: dict = field(default_factory=dict)
     memory: dict = field(default_factory=dict)
+    diagnostics: dict = field(default_factory=dict)
     versions: dict = field(default_factory=lambda: {"schema": "1.0", "app": "0.1.0", "model": None})
     error: str | None = None
 
