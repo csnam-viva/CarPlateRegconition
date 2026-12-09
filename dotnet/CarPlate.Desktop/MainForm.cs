@@ -45,11 +45,10 @@ internal sealed class MainForm : Form
         Text = "차량번호판 인식 — C# .NET 실행·성능 비교";
         AutoScaleMode = AutoScaleMode.Dpi;
         Width = 1440; Height = 950; MinimumSize = new Size(1000, 700);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1 };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1 };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 62));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 38));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
         ConfigureButton(toolbar, "프로젝트 폴더", SelectRoot);
         ConfigureButton(toolbar, "로컬 모델 폴더", LoadModel);
@@ -72,18 +71,15 @@ internal sealed class MainForm : Form
         Button(execution, "선택 결과 JSON", ExportSelected);
         ConfigureButton(execution, "목록 초기화", () => { ClearHistory(); return Task.CompletedTask; });
         execution.Controls.Add(followLatest);
-        var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 2 };
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1 };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 70));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
         header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         header.Controls.Add(ToolbarGroup("선택 / 설정", toolbar), 0, 0);
-        header.Controls.Add(ToolbarGroup("실행 / 결과 저장", execution), 0, 1);
+        header.Controls.Add(ToolbarGroup("실행 / 결과 저장", execution), 1, 0);
         inputMode.SelectedIndexChanged += (_, _) => UpdateControls();
-        var images = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
-        images.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        images.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        images.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        images.Controls.Add(Group("원본 이미지 (640×480)", original), 0, 0);
+        var images = ResizableSplit(Orientation.Vertical);
+        images.Panel1.Controls.Add(Group("원본 이미지 (640×480)", original));
         var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
         right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         right.RowStyles.Add(new RowStyle(SizeType.Percent, 75)); right.RowStyles.Add(new RowStyle(SizeType.Percent, 25));
@@ -93,12 +89,20 @@ internal sealed class MainForm : Form
         extra.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40)); extra.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
         extra.Controls.Add(crop, 0, 0); extra.Controls.Add(details, 1, 0);
         right.Controls.Add(extra, 0, 1);
-        images.Controls.Add(Group("검출 결과 / 번호판 확대", right), 1, 0);
+        images.Panel2.Controls.Add(Group("검출 결과 / 번호판 확대", right));
         var results = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1 };
         results.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         results.RowStyles.Add(new RowStyle(SizeType.AutoSize)); results.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         results.Controls.Add(number, 0, 0); results.Controls.Add(grid, 0, 1);
-        layout.Controls.Add(header, 0, 0); layout.Controls.Add(images, 0, 1); layout.Controls.Add(results, 0, 2);
+        var videoResults = ResizableSplit(Orientation.Horizontal);
+        videoResults.Panel1.Controls.Add(images);
+        videoResults.Panel2.Controls.Add(results);
+        layout.Controls.Add(header, 0, 0); layout.Controls.Add(videoResults, 0, 1);
+        Shown += (_, _) =>
+        {
+            SetSplitRatio(videoResults, .62);
+            SetSplitRatio(images, .5);
+        };
         Controls.Add(layout); Controls.Add(status);
         AddColumn("#", nameof(ResultEntry.Sequence), 45);
         AddColumn("처리 시각", nameof(ResultEntry.CapturedAt), 125, "HH:mm:ss.fff");
@@ -161,6 +165,27 @@ internal sealed class MainForm : Form
         UpdateControls();
     }
 
+    private static SplitContainer ResizableSplit(Orientation orientation)
+    {
+        // Establish sufficient bounds before setting panel minimums and distance.
+        var split = new SplitContainer
+        {
+            Size = new Size(1200, 600), Orientation = orientation, Dock = DockStyle.Fill,
+            SplitterWidth = 8, SplitterIncrement = 1, IsSplitterFixed = false,
+            BorderStyle = BorderStyle.FixedSingle, BackColor = SystemColors.ControlDark
+        };
+        split.Panel1.BackColor = split.Panel2.BackColor = SystemColors.Control;
+        split.Panel1MinSize = 100; split.Panel2MinSize = 100;
+        SetSplitRatio(split, .5);
+        return split;
+    }
+    private static void SetSplitRatio(SplitContainer split, double ratio)
+    {
+        int length = split.Orientation == Orientation.Horizontal ? split.ClientSize.Height : split.ClientSize.Width;
+        int max = length - split.SplitterWidth - split.Panel2MinSize;
+        if (max >= split.Panel1MinSize)
+            split.SplitterDistance = Math.Clamp((int)(length * ratio), split.Panel1MinSize, max);
+    }
     private static string StatusText(string status) => status switch
     {
         "success" => "형식 통과", "uncertain" => "인식 불확실", "no_plate" => "번호판 미검출",

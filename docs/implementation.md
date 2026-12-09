@@ -96,3 +96,7 @@ feature/csharp-dotnet에서 Windows Forms .NET 10 앱 추가. 기존 Python 공�
 ## 표시 정리 및 OCR 가장자리 기호 제거
 
 선택/실행 패널 분리, DPI·헤더 폭 기반 최소 컬럼 너비, 한국어 상태·파일명 표시와 전체 경로 툴팁, 스크롤 가능한 완료 요약/선택 상세. OCR 앞뒤 비문자 기호를 제거하고 원문 raw_text 보존, 내부 오독 미치환. Python20건 및 .NET 빌드 통과. Windows 실제 DPI 배치는 미검증.
+
+## 패널 나란히 배치·분할선
+
+선택/설정 왼쪽, 실행/결과 저장 오른쪽으로 재배치. 영상/목록 사이 수평 SplitContainer와 원본/검출 사이 수직 SplitContainer 추가. 시작 기본 비율62:38·50:50, 최소 크기·드래그 조절. .NET Windows 대상 빌드 검증, Windows 실제 드래그 동작은 미검증.
