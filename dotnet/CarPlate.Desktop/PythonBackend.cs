@@ -14,9 +14,9 @@ internal sealed class PythonBackend : IDisposable
 
     public void Start(string root)
     {
-        if (process is { HasExited: false }) return;
         string python = Path.Combine(root, ".venv", "Scripts", "python.exe");
         if (!File.Exists(python)) throw new FileNotFoundException("프로젝트 .venv를 먼저 설치하세요", python);
+        Dispose();
         var info = new ProcessStartInfo(python)
         {
             WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
@@ -67,5 +67,7 @@ internal sealed class PythonBackend : IDisposable
         if (process is null) return;
         if (!process.HasExited) process.Kill(entireProcessTree: true);
         process.Dispose();
+        process = null;
+        errors = null;
     }
 }

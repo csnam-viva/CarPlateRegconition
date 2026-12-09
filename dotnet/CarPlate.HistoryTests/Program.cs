@@ -29,7 +29,19 @@ try
     string text = File.ReadAllText(csv);
     Check(text.Contains("\"13.000\"") && text.Contains("\"사진,\"\"원본\"\".jpg\""), "CSV culture and escaping");
     Check(history.Entries.Count == 3, "ordered records");
-    Console.WriteLine("History tests passed: 9 assertions");
+    string settingsPath = Path.Combine(folder, "settings", "folders.json");
+    var defaults = FolderSettingsStore.Load(settingsPath, out var initialWarning);
+    Check(initialWarning is null && defaults.ProjectFolder is null, "first run defaults");
+    var chosen = new FolderSettings { ProjectFolder = "D:\\프로젝트", ModelFolder = "D:\\프로젝트\\models", PhotoFolder = "E:\\차량 사진" };
+    FolderSettingsStore.Save(settingsPath, chosen);
+    var restored = FolderSettingsStore.Load(settingsPath, out var loadWarning);
+    Check(loadWarning is null && restored.ProjectFolder == chosen.ProjectFolder && restored.ModelFolder == chosen.ModelFolder && restored.PhotoFolder == chosen.PhotoFolder, "Unicode folder persistence");
+    chosen.PhotoFolder = "E:\\변경된 사진";
+    FolderSettingsStore.Save(settingsPath, chosen);
+    Check(FolderSettingsStore.Load(settingsPath, out _).PhotoFolder == chosen.PhotoFolder, "replacement save");
+    File.WriteAllText(settingsPath, "{broken-json");
+    Check(FolderSettingsStore.Load(settingsPath, out var invalidWarning).ProjectFolder is null && invalidWarning is not null, "corrupt settings recovery");
+    Console.WriteLine("History/settings tests passed: 13 assertions");
 }
 finally { Directory.Delete(folder, true); }
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }

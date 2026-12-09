@@ -5,5 +5,5 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-  <ItemGroup><Compile Include="../CarPlate.Desktop/SessionHistory.cs" Link="SessionHistory.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../CarPlate.Desktop/SessionHistory.cs" Link="SessionHistory.cs" /><Compile Include="../CarPlate.Desktop/FolderSettings.cs" Link="FolderSettings.cs" /></ItemGroup>
 </Project>

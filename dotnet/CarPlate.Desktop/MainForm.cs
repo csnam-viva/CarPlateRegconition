@@ -29,6 +29,7 @@ internal sealed class MainForm : Form
     private readonly List<Control> setupControls = [];
     private readonly Dictionary<string, string> truths = new(StringComparer.OrdinalIgnoreCase);
     private Button startButton = null!, stopButton = null!;
+    private FolderSettings savedFolders = new();
     private string? root;
     private bool modelReady, running, configuring, selecting, closing;
     private CancellationTokenSource? cancellation;
@@ -120,6 +121,7 @@ internal sealed class MainForm : Form
             if (running || configuring) { e.Cancel = true; closing = true; Stop(); }
         };
         FormClosed += (_, _) => { backend.Dispose(); original.Image?.Dispose(); detected.Image?.Dispose(); crop.Image?.Dispose(); cancellation?.Dispose(); };
+        Shown += async (_, _) => await RestoreFoldersAsync();
         UpdateControls();
     }
 
@@ -160,28 +162,93 @@ internal sealed class MainForm : Form
     private Task<JsonObject> Send(string command, string? path = null, int? index = null)
     { if (root is null) throw new InvalidOperationException("프로젝트 폴더를 선택하세요."); return backend.SendAsync(command, path, index); }
 
+    private static string ExistingFolder(string? path) => Directory.Exists(path) ? path! : "";
+    private string SaveFolders()
+    {
+        try { FolderSettingsStore.Save(FolderSettingsStore.DefaultPath, savedFolders); return ""; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { return " / 폴더 설정 저장 실패: " + ex.Message; }
+    }
+    private async Task RestoreFoldersAsync()
+    {
+        configuring = true; UpdateControls();
+        var messages = new List<string>();
+        try
+        {
+            savedFolders = FolderSettingsStore.Load(FolderSettingsStore.DefaultPath, out var warning);
+            if (warning is not null) messages.Add(warning);
+            if (!string.IsNullOrWhiteSpace(savedFolders.PhotoFolder))
+            {
+                folderPath.Text = savedFolders.PhotoFolder;
+                if (!Directory.Exists(savedFolders.PhotoFolder)) messages.Add("사진 폴더가 없어졌습니다. 다시 선택하세요.");
+            }
+            if (!string.IsNullOrWhiteSpace(savedFolders.ProjectFolder))
+            {
+                try
+                {
+                    if (!File.Exists(Path.Combine(savedFolders.ProjectFolder, "pyproject.toml")))
+                        throw new DirectoryNotFoundException("프로젝트 폴더 또는 pyproject.toml 없음");
+                    backend.Start(savedFolders.ProjectFolder); root = savedFolders.ProjectFolder;
+                    messages.Add("프로젝트 폴더 복원 완료");
+                }
+                catch (Exception ex) { messages.Add("프로젝트 복원 실패: " + ex.Message); }
+            }
+            if (root is not null && !string.IsNullOrWhiteSpace(savedFolders.ModelFolder))
+            {
+                modelState.Text = "모델: 이전 선택 로딩 중…";
+                try
+                {
+                    await Send("load_model", savedFolders.ModelFolder);
+                    modelReady = true; modelState.Text = "모델: CPU 준비 완료";
+                    messages.Add("로컬 모델 자동 로딩 완료 — 입력 확인 후 시작을 누르세요.");
+                }
+                catch (Exception ex)
+                {
+                    modelReady = false; modelState.Text = "모델: 복원 실패";
+                    messages.Add("모델 복원 실패. 로컬 모델 폴더를 다시 선택하세요: " + ex.Message);
+                }
+            }
+            status.Text = messages.Count > 0 ? string.Join(" / ", messages) : "프로젝트와 로컬 모델 폴더를 선택하세요.";
+        }
+        finally { configuring = false; UpdateControls(); CloseIfRequested(); }
+    }
     private Task SelectRoot()
     {
-        if (root is not null) throw new InvalidOperationException("프로젝트 변경은 앱을 다시 실행한 뒤 해주세요.");
-        using var dialog = new FolderBrowserDialog { Description = "pyproject.toml과 .venv가 있는 프로젝트 폴더" };
+        using var dialog = new FolderBrowserDialog { Description = "pyproject.toml과 .venv가 있는 프로젝트 폴더", InitialDirectory = ExistingFolder(savedFolders.ProjectFolder) };
         if (dialog.ShowDialog() != DialogResult.OK) return Task.CompletedTask;
         if (!File.Exists(Path.Combine(dialog.SelectedPath, "pyproject.toml"))) throw new InvalidDataException("프로젝트 폴더가 아닙니다.");
-        backend.Start(dialog.SelectedPath); root = dialog.SelectedPath;
-        status.Text = "프로젝트 연결됨. 로컬 모델 폴더를 선택하세요."; return Task.CompletedTask;
+        if (!string.Equals(root, dialog.SelectedPath, StringComparison.OrdinalIgnoreCase))
+        {
+            backend.Start(dialog.SelectedPath); root = dialog.SelectedPath;
+            modelReady = false; modelState.Text = "모델: 미준비";
+        }
+        savedFolders.ProjectFolder = root;
+        status.Text = "프로젝트 연결됨. 필요하면 로컬 모델 폴더를 선택하세요." + SaveFolders();
+        return Task.CompletedTask;
     }
     private async Task LoadModel()
     {
         if (root is null) throw new InvalidOperationException("프로젝트 폴더를 먼저 선택하세요.");
-        using var dialog = new FolderBrowserDialog { Description = "models/pretrained 선택", InitialDirectory = Path.Combine(root, "models", "pretrained") };
+        using var dialog = new FolderBrowserDialog { Description = "models/pretrained 선택", InitialDirectory = ExistingFolder(savedFolders.ModelFolder) is { Length: > 0 } previous ? previous : ExistingFolder(Path.Combine(root, "models", "pretrained")) };
         if (dialog.ShowDialog() != DialogResult.OK) return;
         modelState.Text = "모델: 로딩 중…";
-        try { var reply = await Send("load_model", dialog.SelectedPath); modelReady = true; modelState.Text = "모델: CPU 준비 완료"; status.Text = reply["message"]!.ToString(); }
+        try
+        {
+            var reply = await Send("load_model", dialog.SelectedPath);
+            modelReady = true; modelState.Text = "모델: CPU 준비 완료";
+            savedFolders.ModelFolder = dialog.SelectedPath;
+            status.Text = reply["message"]!.ToString() + SaveFolders();
+        }
         catch { modelReady = false; modelState.Text = "모델: 로딩 실패"; throw; }
     }
     private Task SelectFolder()
     {
-        using var dialog = new FolderBrowserDialog { Description = "순차 처리할 JPEG 폴더" };
-        if (dialog.ShowDialog() == DialogResult.OK) folderPath.Text = dialog.SelectedPath;
+        using var dialog = new FolderBrowserDialog { Description = "순차 처리할 JPEG 폴더", InitialDirectory = ExistingFolder(savedFolders.PhotoFolder) };
+        if (dialog.ShowDialog() == DialogResult.OK)
+        {
+            folderPath.Text = dialog.SelectedPath; savedFolders.PhotoFolder = dialog.SelectedPath;
+            status.Text = "사진 폴더 선택: " + dialog.SelectedPath + SaveFolders();
+        }
         return Task.CompletedTask;
     }
     private Task LoadTruth()
