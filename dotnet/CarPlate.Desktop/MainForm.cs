@@ -11,8 +11,8 @@ internal sealed class MainForm : Form
     private readonly PictureBox original = View(), detected = View();
     private readonly PictureBox crop = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Black };
     private readonly Label number = new() { AutoSize = true, Font = new Font("맑은 고딕", 22), Text = "번호값: —" };
-    private readonly TextBox details = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
-    private readonly Label status = new() { Dock = DockStyle.Bottom, Height = 64, AutoEllipsis = true, Text = "프로젝트와 로컬 모델을 선택하세요." };
+    private readonly TextBox details = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, WordWrap = false, ScrollBars = ScrollBars.Both };
+    private readonly TextBox status = new() { Dock = DockStyle.Bottom, Height = 110, Multiline = true, ReadOnly = true, WordWrap = true, ScrollBars = ScrollBars.Vertical, Text = "프로젝트와 로컬 모델을 선택하세요." };
     private readonly Label modelState = new() { AutoSize = true, Text = "모델: 미준비", Padding = new Padding(3, 8, 3, 0) };
     private readonly ComboBox inputMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 };
     private readonly TextBox folderPath = new() { ReadOnly = true, Width = 290 };
@@ -23,7 +23,11 @@ internal sealed class MainForm : Form
     {
         Dock = DockStyle.Fill, ReadOnly = true, AutoGenerateColumns = false, AllowUserToAddRows = false,
         AllowUserToDeleteRows = false, MultiSelect = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-        RowHeadersVisible = false, BackgroundColor = Color.White
+        RowHeadersVisible = false, BackgroundColor = Color.White,
+        AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None,
+        ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
+        ScrollBars = ScrollBars.Both, ShowCellToolTips = true,
+        AllowUserToResizeColumns = true
     };
     private readonly BindingList<ResultEntry> entries = new();
     private readonly List<Control> setupControls = [];
@@ -39,6 +43,7 @@ internal sealed class MainForm : Form
     public MainForm()
     {
         Text = "차량번호판 인식 — C# .NET 실행·성능 비교";
+        AutoScaleMode = AutoScaleMode.Dpi;
         Width = 1440; Height = 950; MinimumSize = new Size(1000, 700);
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1 };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -60,12 +65,19 @@ internal sealed class MainForm : Form
         toolbar.Controls.Add(interval); setupControls.Add(interval);
         ConfigureButton(toolbar, "정답 CSV (선택)", LoadTruth);
         ConfigureButton(toolbar, "정답 해제", () => { truths.Clear(); status.Text = "정답 해제: 이후 실행은 정확도를 계산하지 않습니다."; return Task.CompletedTask; });
-        startButton = Button(toolbar, "시작", async () => await RunAsync());
-        stopButton = Button(toolbar, "정지", () => { Stop(); return Task.CompletedTask; });
-        Button(toolbar, "CSV 저장", ExportCsv);
-        Button(toolbar, "선택 결과 JSON", ExportSelected);
-        ConfigureButton(toolbar, "목록 초기화", () => { ClearHistory(); return Task.CompletedTask; });
-        toolbar.Controls.Add(followLatest);
+        var execution = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+        startButton = Button(execution, "시작", async () => await RunAsync());
+        stopButton = Button(execution, "정지", () => { Stop(); return Task.CompletedTask; });
+        Button(execution, "CSV 저장", ExportCsv);
+        Button(execution, "선택 결과 JSON", ExportSelected);
+        ConfigureButton(execution, "목록 초기화", () => { ClearHistory(); return Task.CompletedTask; });
+        execution.Controls.Add(followLatest);
+        var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 2 };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        header.Controls.Add(ToolbarGroup("선택 / 설정", toolbar), 0, 0);
+        header.Controls.Add(ToolbarGroup("실행 / 결과 저장", execution), 0, 1);
         inputMode.SelectedIndexChanged += (_, _) => UpdateControls();
         var images = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
         images.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -86,27 +98,51 @@ internal sealed class MainForm : Form
         results.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         results.RowStyles.Add(new RowStyle(SizeType.AutoSize)); results.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         results.Controls.Add(number, 0, 0); results.Controls.Add(grid, 0, 1);
-        layout.Controls.Add(toolbar, 0, 0); layout.Controls.Add(images, 0, 1); layout.Controls.Add(results, 0, 2);
+        layout.Controls.Add(header, 0, 0); layout.Controls.Add(images, 0, 1); layout.Controls.Add(results, 0, 2);
         Controls.Add(layout); Controls.Add(status);
         AddColumn("#", nameof(ResultEntry.Sequence), 45);
         AddColumn("처리 시각", nameof(ResultEntry.CapturedAt), 125, "HH:mm:ss.fff");
         AddColumn("파일 / 프레임", nameof(ResultEntry.Source), 210);
         AddColumn("정답", nameof(ResultEntry.GroundTruth), 110);
         AddColumn("인식 번호", nameof(ResultEntry.PlateText), 120);
-        AddColumn("일치", nameof(ResultEntry.Match), 45);
-        AddColumn("상태", nameof(ResultEntry.Status), 90);
-        AddColumn("인식 점수", nameof(ResultEntry.Score), 75, "F3");
-        AddColumn("후보 수", nameof(ResultEntry.Candidates), 65);
-        AddColumn("입력 ms", nameof(ResultEntry.InputMs), 80, "F1");
-        AddColumn("검출 ms", nameof(ResultEntry.DetectorMs), 80, "F1");
-        AddColumn("OCR ms", nameof(ResultEntry.OcrMs), 80, "F1");
-        AddColumn("전체 ms", nameof(ResultEntry.TotalMs), 80, "F1");
-        AddColumn("왕복 ms", nameof(ResultEntry.RoundtripMs), 80, "F1");
+        AddColumn("일치", nameof(ResultEntry.Match), 65);
+        AddColumn("상태", nameof(ResultEntry.Status), 135);
+        AddColumn("인식 점수", nameof(ResultEntry.Score), 100, "F3");
+        AddColumn("후보 수", nameof(ResultEntry.Candidates), 85);
+        AddColumn("입력 (ms)", nameof(ResultEntry.InputMs), 80, "F1");
+        AddColumn("검출 (ms)", nameof(ResultEntry.DetectorMs), 80, "F1");
+        AddColumn("OCR (ms)", nameof(ResultEntry.OcrMs), 80, "F1");
+        AddColumn("전체 (ms)", nameof(ResultEntry.TotalMs), 80, "F1");
+        AddColumn("왕복 (ms)", nameof(ResultEntry.RoundtripMs), 80, "F1");
         AddColumn("오류", nameof(ResultEntry.Error), 240);
+        grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
+        grid.ColumnHeadersDefaultCellStyle.Padding = new Padding(5, 7, 5, 7);
         grid.DataSource = entries;
+        grid.HandleCreated += (_, _) => EnsureColumnWidths();
+        DpiChanged += (_, _) => BeginInvoke((Action)EnsureColumnWidths);
+        grid.CellToolTipTextNeeded += (_, e) =>
+        {
+            if (e.RowIndex < 0 || grid.Rows[e.RowIndex].DataBoundItem is not ResultEntry entry) return;
+            e.ToolTipText = grid.Columns[e.ColumnIndex].DataPropertyName switch
+            {
+                nameof(ResultEntry.Source) => entry.Source,
+                nameof(ResultEntry.Error) => entry.Error ?? "",
+                nameof(ResultEntry.Status) => entry.Status,
+                _ => ""
+            };
+        };
         grid.CellFormatting += (_, e) =>
         {
             if (e.RowIndex < 0 || grid.Rows[e.RowIndex].DataBoundItem is not ResultEntry entry) return;
+            if (grid.Columns[e.ColumnIndex].DataPropertyName == nameof(ResultEntry.Source))
+            {
+                e.Value = entry.Source.StartsWith("camera:", StringComparison.Ordinal) ? entry.Source : Path.GetFileName(entry.Source);
+                e.FormattingApplied = true;
+            }
+            else if (grid.Columns[e.ColumnIndex].DataPropertyName == nameof(ResultEntry.Status))
+            {
+                e.Value = StatusText(entry.Status); e.FormattingApplied = true;
+            }
             e.CellStyle!.ForeColor = entry.Status == "error" || (entry.GroundTruth is not null && !entry.IsCorrect)
                 ? Color.Firebrick : entry.Status == "uncertain" ? Color.DarkGoldenrod : Color.Black;
         };
@@ -125,6 +161,31 @@ internal sealed class MainForm : Form
         UpdateControls();
     }
 
+    private static string StatusText(string status) => status switch
+    {
+        "success" => "형식 통과", "uncertain" => "인식 불확실", "no_plate" => "번호판 미검출",
+        "error" => "처리 오류", "model_not_ready" => "모델 미준비", _ => status
+    };
+    private static GroupBox ToolbarGroup(string title, FlowLayoutPanel content)
+    {
+        var box = new GroupBox { Text = title, Dock = DockStyle.Fill, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(8, 23, 8, 7) };
+        content.Margin = new Padding(0);
+        box.Controls.Add(content);
+        box.SizeChanged += (_, _) => content.MaximumSize = new Size(Math.Max(100, box.ClientSize.Width - box.Padding.Horizontal), 0);
+        return box;
+    }
+    private void EnsureColumnWidths()
+    {
+        foreach (DataGridViewColumn column in grid.Columns)
+        {
+            var font = grid.ColumnHeadersDefaultCellStyle.Font ?? grid.Font;
+            int minimum = TextRenderer.MeasureText(column.HeaderText, font).Width + grid.ColumnHeadersDefaultCellStyle.Padding.Horizontal + 24;
+            if (column.DataPropertyName == nameof(ResultEntry.Status)) minimum = Math.Max(minimum, TextRenderer.MeasureText("번호판 미검출", grid.Font).Width + 24);
+            column.MinimumWidth = Math.Max(45, minimum);
+            if (column.Width < column.MinimumWidth) column.Width = column.MinimumWidth;
+        }
+    }
     private static PictureBox View() => new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Black };
     private static GroupBox Group(string title, Control content)
     { var box = new GroupBox { Text = title, Dock = DockStyle.Fill, Padding = new Padding(5) }; box.Controls.Add(content); return box; }
@@ -149,7 +210,7 @@ internal sealed class MainForm : Form
     {
         grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = title, DataPropertyName = property, Width = width,
             SortMode = DataGridViewColumnSortMode.NotSortable,
-            DefaultCellStyle = new DataGridViewCellStyle { Format = format ?? "", NullValue = "—" } });
+            DefaultCellStyle = new DataGridViewCellStyle { Format = format ?? "", NullValue = "—", Padding = new Padding(4, 0, 4, 0) } });
     }
     private void UpdateControls()
     {
@@ -390,8 +451,8 @@ internal sealed class MainForm : Form
                 graphics.DrawRectangle(pen, box[0]!.GetValue<int>(), box[1]!.GetValue<int>(), box[2]!.GetValue<int>(), box[3]!.GetValue<int>());
                 detected.Invalidate();
             }
-            number.Text = $"번호값: {(entry.PlateText.Length > 0 ? entry.PlateText : "—")}  [{entry.Status}]";
-            details.Text = $"#{entry.Sequence} {entry.Source}\r\n정답: {entry.GroundTruth ?? "없음"} / 일치: {entry.Match}\r\n인식 점수: {entry.Score?.ToString("F3") ?? "미측정"} (정확도 아님)\r\n입력: {entry.InputMs:F1} / 검출: {entry.DetectorMs:F1} / OCR: {entry.OcrMs:F1} ms\r\n전체: {entry.TotalMs:F1} / 왕복: {entry.RoundtripMs:F1} ms\r\n{entry.Error}\r\n{entry.JsonPath}";
+            number.Text = $"번호값: {(entry.PlateText.Length > 0 ? entry.PlateText : "—")}";
+            details.Text = $"#{entry.Sequence} {entry.Source}\r\n상태: {StatusText(entry.Status)} ({entry.Status})\r\n정답: {entry.GroundTruth ?? "없음"} / 일치: {entry.Match}\r\n인식 점수: {entry.Score?.ToString("F3") ?? "미측정"} (정확도 아님)\r\n입력: {entry.InputMs:F1} / 검출: {entry.DetectorMs:F1} / OCR: {entry.OcrMs:F1} ms\r\n전체: {entry.TotalMs:F1} / 왕복: {entry.RoundtripMs:F1} ms\r\n{entry.Error}\r\n{entry.JsonPath}";
         }
         catch (Exception ex) { details.Text = "기록 표시 오류: " + ex.Message; }
     }

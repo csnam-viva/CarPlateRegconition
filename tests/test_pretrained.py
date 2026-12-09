@@ -84,5 +84,22 @@ class OCRRetryTests(unittest.TestCase):
         reader = SimpleNamespace(recognize=lambda *args, **kwargs: [(None, '?', .1)])
         selected, attempts = read_plate(reader, Image.new('L', (120, 30)), .3)
         self.assertEqual(len(attempts), 4)
-        self.assertEqual(selected['text'], '?')
+        self.assertEqual(selected['text'], '')
+        self.assertEqual(selected['raw_text'], '?')
+        self.assertFalse(selected['format_valid'])
+
+    def test_edge_brackets_removed_raw_preserved(self):
+        from carplate.pretrained import read_plate
+        reader = SimpleNamespace(recognize=lambda *args, **kwargs: [(None, '[01가3372]', .8)])
+        selected, attempts = read_plate(reader, Image.new('L', (120, 30)), .3)
+        self.assertEqual(selected['text'], '01가3372')
+        self.assertEqual(selected['raw_text'], '[01가3372]')
+        self.assertTrue(selected['format_valid'])
+        self.assertEqual(len(attempts), 1)
+
+    def test_internal_symbols_not_silently_repaired(self):
+        from carplate.pretrained import read_plate
+        reader = SimpleNamespace(recognize=lambda *args, **kwargs: [(None, '01가[3372', .8)])
+        selected, _ = read_plate(reader, Image.new('L', (120, 30)), .3)
+        self.assertEqual(selected['text'], '01가[3372')
         self.assertFalse(selected['format_valid'])

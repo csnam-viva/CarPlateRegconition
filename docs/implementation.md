@@ -92,3 +92,7 @@ feature/csharp-dotnet에서 Windows Forms .NET 10 앱 추가. 기존 Python 공�
 ## 사용자 폴더 설정 유지
 
 프로젝트·로컬 모델·사진 폴더를 LocalAppData/CarPlateRecognition/folders.json에 즉시 저장하고 Shown에서 복원. 로컬 프로젝트/모델 자동 준비, 카메라·인식은 시작 버튼 대기. 누락 경로·손상 설정 안내 및 재선택 지원. 정지 상태 프로젝트 변경 시 백엔드 재시작. .NET 빌드 및 설정/이력 13항목 검증 통과.
+
+## 표시 정리 및 OCR 가장자리 기호 제거
+
+선택/실행 패널 분리, DPI·헤더 폭 기반 최소 컬럼 너비, 한국어 상태·파일명 표시와 전체 경로 툴팁, 스크롤 가능한 완료 요약/선택 상세. OCR 앞뒤 비문자 기호를 제거하고 원문 raw_text 보존, 내부 오독 미치환. Python20건 및 .NET 빌드 통과. Windows 실제 DPI 배치는 미검증.

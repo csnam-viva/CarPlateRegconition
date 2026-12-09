@@ -123,10 +123,13 @@ def read_plate(reader, crop, threshold):
 
     def attempt(image, variant):
         readings = reader.recognize(np.asarray(image), detail=1, paragraph=False, decoder='greedy', workers=0)
-        text = ''.join(re.sub(r'\s+', '', item[1]) for item in readings)
+        raw_text = ''.join(item[1] for item in readings)
+        compact = re.sub(r'\s+', '', raw_text)
+        # Strip only leading/trailing non-plate symbols, never repair internal characters.
+        text = re.sub(r'^[^0-9A-Za-z가-힣]+|[^0-9A-Za-z가-힣]+$', '', compact)
         score = min((float(item[2]) for item in readings), default=0.0)
         valid = re.fullmatch(r'[0-9]{2,3}[가-힣][0-9]{4}', text) is not None
-        record = {'variant': variant, 'text': text, 'score': score, 'format_valid': valid}
+        record = {'variant': variant, 'raw_text': raw_text, 'text': text, 'score': score, 'format_valid': valid}
         attempts.append(record)
         return record
 
